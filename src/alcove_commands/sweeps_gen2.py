@@ -222,12 +222,11 @@ def performFullVnaSweep(**kwargs):
     ret_find = analysis.findVnaResonators(stitch_bw=1000, **kwargs)
     f_res = ret_find['data']
 
-    # ret = [ret_sweep, ret_find] # too big?
-    ret = [ret_sweep]
+    ret = [ret_sweep, ret_find]
 
     if len(f_res) > 0:
         print("VNA: Writing a target comb at the found resonator locations.")
         ret_comb = tones.writeTargCombFromVnaSweep()
-        ret.append(ret_comb)
+        ret.extend(ret_comb)
 
     return ret
