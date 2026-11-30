@@ -82,7 +82,7 @@ def _sweep(chan, f_center, freqs, N_steps, chan_bandwidth=None):
 
 
 # ============================================================================ #
-# vnaSweep
+# _vnaSweep
 def _vnaSweep(sweep_steps=None):
     """Perform a stepped frequency sweep with current comb, save as vna sweep.
 
@@ -208,7 +208,8 @@ def performFullVnaSweep(**kwargs):
     tones.writeNewVnaComb(freqs_bb)
 
     print("VNA: Running a 1000 step VNA sweep.")
-    _vnaSweep(sweep_steps=1000)
+    ret_sweep = _vnaSweep(sweep_steps=1000) 
+    # io.returnWrapper(io.file.s21_vna, S21)
 
     # print(f"VNA: Setting the LO back to {lo_old}.")
     # alcove_base.setNCLO(lo_old)
@@ -218,11 +219,14 @@ def performFullVnaSweep(**kwargs):
     alcove_base.setScaleFactorsFromConfig()
 
     print("VNA: Attempting to find resonators from VNA sweep.")
-    ret_wrap = analysis.findVnaResonators(stitch_bw=1000, **kwargs)
-    f_res = ret_wrap['data']
+    ret_find = analysis.findVnaResonators(stitch_bw=1000, **kwargs)
+    f_res = ret_find['data']
+
+    ret = [ret_sweep, ret_find]
 
     if len(f_res) > 0:
         print("VNA: Writing a target comb at the found resonator locations.")
-        ret = tones.writeTargCombFromVnaSweep()
+        ret_comb = tones.writeTargCombFromVnaSweep()
+        ret.append(ret_comb)
 
     return ret
