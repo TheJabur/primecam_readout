@@ -225,10 +225,40 @@ Configure Redis for the control-network interface and set an access password app
 - *requirepass [Redis password]*
 - *tcp-keepalive 15*
 
+**Large command returns:** A full gen2 VNA sweep can produce a serialized return
+of approximately 31.25 MiB per drone. Redis commonly defaults to a Pub/Sub
+output-buffer hard limit of 32 MiB and a soft limit of 8 MiB for 60 seconds.
+Queen also uses the soft limit as a shared budget for whole response payloads,
+so a sweep can fail with `Publish response failed: Too many retries` even before
+Redis attempts to deliver it.
+
+In `/etc/redis/redis.conf`, find the `client-output-buffer-limit pubsub` entry
+and change it (or add it if absent), for example:
+
+```text
+client-output-buffer-limit pubsub 128mb 64mb 60
+```
+
+This sets a 128 MiB hard limit and a 64 MiB soft limit for 60 seconds; it does
+not change the limits for other client classes. It is a starting point, not a
+guaranteed safe setting: size the limits for the control computer's available
+memory and expected subscribers and concurrent returns. Larger limits allow
+slow subscribers to use more Redis memory, and the drone return queue is not
+bounded. Monitor Redis, Queen, and drone memory during representative sweeps.
+
 Start the Redis server.
 
 sudo systemctl start redis-server  
 sudo systemctl enable redis-server
+
+If changing an existing installation, schedule an interruption and run
+`sudo systemctl restart redis-server` to apply the file. This disconnects
+clients and can interrupt commands. Restart the Queen/PCS agent and any other
+long-running Queen processes afterward so they reload the soft limit; verify
+that drones reconnect. Check the effective setting with
+`redis-cli --askpass CONFIG GET client-output-buffer-limit` (specify the Redis
+host and port if needed), then test a single-drone sweep before scaling up.
+The response timeout is separate from the buffer limits.
 
 ##### Ethernet tools and PTP {#ethernet-tools-and-ptp}
 
