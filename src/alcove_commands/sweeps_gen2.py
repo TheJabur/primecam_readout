@@ -204,6 +204,8 @@ def performFullVnaSweep(**kwargs):
     freqs_bb = np.arange(-512e6, 512e6, 1000e3)
     tones.writeNewVnaComb(freqs_bb)
 
+    return True
+
     print("VNA: Running a 1000 step VNA sweep.")
     ret_sweep = _vnaSweep(sweep_steps=1000) 
     # io.returnWrapper(io.file.s21_vna, S21)
