@@ -185,12 +185,9 @@ def performFullVnaSweep(**kwargs):
     
     Note: Accepts _findResonators(...) input parameters.
 
-    Returns:
-        (2-tuple): 
-            First element is the comb files (3-tuple).
-                (f_rf_tones_comb, a_tones_comb, p_tones_comb)
-            Second element is the tone comb arrays (3-tuple).
-                (freqs_rf_comb, amps_comb, phis_comb)
+    Returns a flat list of wrapped arrays: the VNA sweep, resonator
+    frequencies, and, if resonators were found, the target comb frequencies,
+    amplitudes, and phases.
     """
 
     print("VNA: Performing a full VNA sweep.")

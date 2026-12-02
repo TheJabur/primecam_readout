@@ -575,6 +575,15 @@ The board registry is defined in `src/alcove.py`; the implementation of several 
 
 The command accepts the keyword arguments of the VNA resonator finder in `src/alcove_commands/analysis.py`, including `peak_prom_std`, `peak_prom_db`, `peak_dis`, `width_min`, `width_max`, `stitch`, `stitch_sw`, `remove_cont`, `continuum_wn`, `remove_noise`, `noise_wn`, and the `_hz` distance/width overrides. Defaults and additional options are defined in `_findResonatorsVna`; the full VNA sweep fixes `stitch_bw=1000`.
 
+Like the gen1 `vnaSweep` task, the gen2 `performFullVnaSweep` OCS task does not
+include its arrays in the OCS session data. Unless `silent=True`, Queen receives
+the sweep, resonator frequencies and, when found, comb arrays and saves them
+under its working directory's `tmp/`. The OCS task returns a completion message,
+not the filenames or arrays. When using the supplied Docker setup, this `tmp/`
+is inside the agent container and is not mounted on the host; access from the
+host or another PCS client requires an appropriate shared storage or transfer
+arrangement. With `silent=True`, Queen receives only an acknowledgement.
+
 ## Usage examples {#usage-examples}
 
 ### Start a drone manually {#start-a-drone-manually}
