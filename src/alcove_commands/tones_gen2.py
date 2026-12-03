@@ -407,7 +407,6 @@ def _resolveCombBinCollisions(chan, sig):
     # Calculate initial bins
     # bins = np.floor((sig['freqs'] + nyquist) / bin_size).astype(np.int32)
     bins = np.floor((sig['freqs']) / bin_size).astype(np.int32)
-    # TODO: [-1024, 1023]
     
     # Filter: Max 2 tones per bin
     _, first_idx, counts = np.unique(bins, return_index=True, return_counts=True)
@@ -418,7 +417,11 @@ def _resolveCombBinCollisions(chan, sig):
     # Update signal state
     for key in ['freqs', 'amps', 'phis']:
         sig[key] = sig[key][keep]
-    bins = bins[keep]
+    # Negative frequencies live in the upper FFT bins [psb/2, psb).
+    # The hardware packs bin numbers into unsigned bit fields, so a
+    # negative bin corrupts neighboring fields. Wrap after the (sorted)
+    # collision filtering above.
+    bins = bins[keep] % cfg_b.psb_channel_count
 
     # Remap Second Tones
     _, u_idx = np.unique(bins, return_index=True)
@@ -625,7 +628,8 @@ def _xPeak(freqs, amps, phis):
     k_full = np.round(freqs * cfg_b.lut_len / cfg_b.fs).astype(np.int64)
 
     # Compute maximum downsampling factor g = gcd(k_full)
-    g = reduce(gcd, k_full)
+    # (abs: a single negative-frequency tone would give a negative g)
+    g = abs(int(reduce(gcd, k_full)))
     if g <= 0:
         # Degenerate cases: at least one bin index is zero
         g = reduce(gcd, k_full[k_full != 0]) if np.any(k_full != 0) else 1

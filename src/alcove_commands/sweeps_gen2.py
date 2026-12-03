@@ -47,7 +47,7 @@ def _sweep(chan, f_center, freqs, N_steps, chan_bandwidth=None):
         # target find resonators uses min in tone channel
         # so two resonators in same tone channel will lead to duplicates
     freqs = np.unique(freqs)
-    test = np.sum(freqs < 0)
+    # 
     
     # build LO steps
     if chan_bandwidth: # LO bandwidth given
@@ -64,7 +64,6 @@ def _sweep(chan, f_center, freqs, N_steps, chan_bandwidth=None):
         data = (Is + 1.j * Qs)  # convert I and Q to complex
         data = data.reshape((-1, 1024))
         Z = np.mean(data, axis=0)
-        Z = np.concatenate((Z[test:len(freqs)], Z[0:test]))
         return Z[0:len(freqs)] # only return relevant slice
     
     start_time = time.time()
