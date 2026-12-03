@@ -177,10 +177,12 @@ def customSweep(bw=1., sweep_steps=None):
 
 # ============================================================================ #
 # performFullVnaSweep
-def performFullVnaSweep(**kwargs):
+def performFullVnaSweep(f_center=700, **kwargs):
     """Perform a full VNA sweep.
     This wraps together the following:
     Comb generation, sweep, resonator finding, and targ comb writing.
+
+    f_center (float): MHz center of sweep.
     
     Note: Accepts _findResonators(...) input parameters.
 
@@ -196,8 +198,8 @@ def performFullVnaSweep(**kwargs):
     alcove_base.setScaleFactors(IFFT_scale=7, PSB_scale=1.0, FFT_scale=3)
 
     lo_old = alcove_base.getNCLO()
-    print(f"VNA: Setting the LO to 700 (was {lo_old}).")
-    alcove_base.setNCLO(700)
+    print(f"VNA: Setting the LO to {float(f_center)} (was {lo_old}).")
+    alcove_base.setNCLO(float(f_center))
 
     print("VNA: Writing a 1024 tone VNA comb.")
     freqs_bb = np.arange(-512e6, 512e6, 1000e3)
