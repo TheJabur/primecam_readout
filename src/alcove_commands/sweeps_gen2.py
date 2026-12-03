@@ -47,7 +47,7 @@ def _sweep(chan, f_center, freqs, N_steps, chan_bandwidth=None):
         # target find resonators uses min in tone channel
         # so two resonators in same tone channel will lead to duplicates
     freqs = np.unique(freqs)
-    # test = np.sum(freqs < 0)
+    test = np.sum(freqs < 0)
     
     # build LO steps
     if chan_bandwidth: # LO bandwidth given
@@ -64,7 +64,7 @@ def _sweep(chan, f_center, freqs, N_steps, chan_bandwidth=None):
         data = (Is + 1.j * Qs)  # convert I and Q to complex
         data = data.reshape((-1, 1024))
         Z = np.mean(data, axis=0)
-        # Z = np.concatenate((Z[test:len(freqs)], Z[0:test]))
+        Z = np.concatenate((Z[test:len(freqs)], Z[0:test]))
         return Z[0:len(freqs)] # only return relevant slice
     
     start_time = time.time()
@@ -201,8 +201,9 @@ def performFullVnaSweep(**kwargs):
     alcove_base.setNCLO(700)
 
     print("VNA: Writing a 1024 tone VNA comb.")
-    freqs_bb = np.arange(-512e6, 512e6, 1000e3)
+    # freqs_bb = np.arange(-512e6, 512e6, 1000e3)
     # freqs_bb = np.arange(0, 512e6, 1000e3)
+    freqs_bb = np.arange(-512e6, 0, 1000e3)
     tones.writeNewVnaComb(freqs_bb)
 
     print("VNA: Running a 1000 step VNA sweep.")
