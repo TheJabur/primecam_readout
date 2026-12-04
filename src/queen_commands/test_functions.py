@@ -409,7 +409,7 @@ def attenuationSurvey(bid=None, drid=None, drive_values=None, sense_values=None,
 
 # ============================================================================ #
 # _captureTimestream
-def _captureTimestream(N_packets, timestream=None):
+def _captureTimestream(N_packets, timestream=None, source_ip=None):
     """
     fs = 512e6/(1024*1024) # 488.28125 Hz
     e.g. N_packets=1000 is 2.048 s timestream
@@ -424,7 +424,10 @@ def _captureTimestream(N_packets, timestream=None):
     # print(timestream)
 
     # capture an N packets timestream
-    timestream.capturePackets(N_packets) 
+    if source_ip is None:
+        timestream.capturePackets(N_packets)
+    else:
+        timestream.capturePackets(N_packets, source_ip=source_ip)
 
     # get the sender IPs
     packet_ips = timestream.packetsIP()
@@ -600,7 +603,7 @@ def _waitForBlueforsTemperatureStable(
 
 # ============================================================================ #
 # tls_array_test
-def tls_array_test():
+def tls_array_test(bid=None, drid=None):
     """
     TLS test array test.
 
@@ -609,25 +612,46 @@ def tls_array_test():
     Attenuate enough that final tone power doesn't exceed DAC max.
     Confirm attenuation with VNA first.
 
-    Timestreams are ~4 MB/s for a single drone.
-        For a 60 s tod with 4 drones: ~1 GB
+    At 488 Hz, a 60 s timestream is ~240 MB of UDP payload per drone.
     """
 
-    # ASSUMING SINGLE DRONE RUNNING!
+    if bid is None or drid is None:
+        raise ValueError("A single board and drone ID are required")
+    bid, drid = int(bid), int(drid)
+    if bid < 1 or drid not in (1, 2, 3, 4):
+        raise ValueError("Expected a positive board ID and drone ID 1-4")
 
-    print("TLS test starting.")
+    print(f"TLS test starting for drone {bid}.{drid}.")
     
     t_start = time.time()
 
-    # config
-    fs = 512e6/1024/1024 # samples per second (~488 Hz) (single drone)
-    timestream = TimeStream(host="192.168.3.40", port=4096)
-    timestream.sock.settimeout(5.0)
-    bid = 1
-    drid = 1
-
     def sendCom(com_str, args_str=None):
-        return _sendCom(bid, drid, com_str, args_str)
+        result = _surveyCommand(bid, drid, com_str, args_str)
+        if isinstance(result, str) and (
+                result.startswith('An exception of type ')
+                or result.startswith('Command execution error:')
+                or result.startswith('invalid key:')):
+            raise RuntimeError(f"{com_str} failed on drone {bid}.{drid}: {result}")
+        if com_str in ("timestreamOn", "createCustomCombFilesFromCurrentComb",
+                       "modifyCustomCombAmps"):
+            expected = f"Command {alcove.comNumFromStr(com_str)} executed."
+            if result != expected:
+                raise RuntimeError(f"{com_str}: unexpected response: {result!r}")
+        return result
+
+    stream_config = sendCom("timestreamConfig")
+    if (not isinstance(stream_config, dict)
+            or str(stream_config.get('bid')) != str(bid)
+            or str(stream_config.get('drid')) != str(drid)):
+        raise RuntimeError(f"Invalid timestream configuration for drone {bid}.{drid}")
+    host = stream_config['destination_ip']
+    source_ip = stream_config['source_ip']
+    port = int(stream_config['port'])
+    fs = float(stream_config['sample_rate'])
+    if not host or not source_ip or not 1 <= port <= 65535 or not np.isfinite(fs) or fs <= 0:
+        raise ValueError("Invalid timestream endpoint or sample rate")
+    probe = TimeStream(host=host, port=port)
+    probe.sock.close()
     
     # test params
     # steps_temp = [50, 75, 100, 125, 150, 175, 200, 300, 400, 500] # mK
@@ -675,37 +699,53 @@ def tls_array_test():
             for i_P,P in enumerate(steps_tone): # step in probe tone power
                 
                 # perform the current full VNA workflow
-                sendCom("performFullVnaSweep")
+                vna_result = sendCom("performFullVnaSweep")
+                if not isinstance(vna_result, list) or len(vna_result) < 5:
+                    raise RuntimeError("VNA sweep did not produce a target comb")
+                resonances = _surveyWrappedData(vna_result[1], bid, drid, "performFullVnaSweep")
+                if np.asarray(resonances).size == 0:
+                    raise RuntimeError("VNA sweep found no resonators")
 
-                # perform a target sweep (higher resolution to find resonance)
-                sendCom("targetSweep") # ~ 15 s
-                sendCom("findTargResonators")
-                sendCom("writeTargCombFromTargSweep")
+                sweep = sendCom("targetSweep")
+                _surveyWrappedData(sweep, bid, drid, "targetSweep")
+                target_result = sendCom("findTargResonators")
+                target_resonances = _surveyWrappedData(
+                    target_result, bid, drid, "findTargResonators")
+                if np.asarray(target_resonances).size == 0:
+                    raise RuntimeError("Target sweep found no resonators")
+                target_comb = sendCom("writeTargCombFromTargSweep")
+                if not isinstance(target_comb, list) or len(target_comb) != 3:
+                    raise RuntimeError("Target sweep did not produce a target comb")
+                for item in target_comb:
+                    _surveyWrappedData(item, bid, drid, "writeTargCombFromTargSweep")
 
-                # create the custom comb files
-                if i_T == i_P == 0: # first temp and first tone power
-                    # for very first test, create all custom comb files
-                    sendCom("createCustomCombFilesFromCurrentComb", 'fap')
-                else:
-                    # but for subsequent tests don't touch amplitudes
-                    sendCom("createCustomCombFilesFromCurrentComb", 'fp')
+                # The sweep workflow creates a fresh comb on every step.
+                sendCom("createCustomCombFilesFromCurrentComb", 'fap')
 
                 # change tone amplitudes for this step
-                Pl = steps_tone[i_P-1] if i_P>0 else 0
-                factor = 10**((P - Pl)/20) # amp factor for last step to this step
+                factor = 10**(P/20)
                 sendCom("modifyCustomCombAmps", factor)
 
                 # write custom comb
-                sendCom("writeCombFromCustomList")
+                comb = sendCom("writeCombFromCustomList")
+                if not isinstance(comb, list) or len(comb) != 3:
+                    raise RuntimeError("Custom comb write did not return comb data")
+                for item in comb:
+                    _surveyWrappedData(item, bid, drid, "writeCombFromCustomList")
                 # comb should now be on resonances
                 # with amplitudes adjusted for this step
                 # adjust initial tone power tuning to test max
 
                 # take timestreams
-                packets = _captureTimestream(N_packets_tod, timestream)
+                timestream = TimeStream(host=host, port=port)
+                try:
+                    timestream.sock.settimeout(5.0)
+                    packets = _captureTimestream(N_packets_tod, timestream, source_ip)
+                finally:
+                    timestream.sock.close()
 
                 # save timestreams as separate files
-                test_name = f"tls_{T}_{P}_"
+                test_name = f"tls_{bid}_{drid}_{T}_{P}_"
                 packets_tod, packets_I, packets_Q, packets_count, packets_ts, packets_info, packets_chans, packets_ip = packets
                 io.saveToTmp(packets_ip, filename=f'{test_name}_ip_', use_timestamp=True)
                 io.saveToTmp(packets_I, filename=f'{test_name}_I_', use_timestamp=True)
@@ -726,7 +766,8 @@ def tls_array_test():
         try:
             sendCom("timestreamOn", 0)
         finally:
-            controller.toggle_mxc_heater('off')
+            if not controller.toggle_mxc_heater('off'):
+                raise RuntimeError("Could not disable the mixing chamber heater.")
 
 
 # ============================================================================ #

@@ -12,6 +12,7 @@ from datetime import datetime, timezone
 
 from alcove_commands import board_utilities as utils
 from alcove_commands import board_io as io
+import ip_addr
 
 try: from config import queen as cfg_q
 except ImportError: cfg_q = None
@@ -20,6 +21,20 @@ try: from config import board as cfg_b
 except ImportError: cfg_b = None  
 
 
+
+
+# ============================================================================ #
+# timestreamConfig
+def timestreamConfig():
+    """Return the current drone's configured timestream endpoint and rate."""
+    return {
+        'bid': cfg_b.bid,
+        'drid': cfg_b.drid,
+        'destination_ip': ip_addr.tIP_destination(),
+        'source_ip': ip_addr.tIP_origin(cfg_b.drid),
+        'port': ip_addr.getDroneTimestreamPort(),
+        'sample_rate': cfg_b.fs / cfg_b.psb_channel_count / cfg_b.acc_factor,
+    }
 
 
 # ============================================================================ #

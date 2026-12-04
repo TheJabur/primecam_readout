@@ -536,6 +536,12 @@ queen.py also contains functionality not directly exposed by the current interfa
 
 Use `python3 src/queen_cli.py --help` to see the live command list. Some registered queen commands are development/test functions and are not intended as routine observing commands.
 
+#### TLS array test
+
+Run on one Gen2 drone with `python3 src/queen_cli.py 18 1.2 -q`, substituting the board and drone IDs. Update and restart the drone with this version first: the test queries its timestream configuration using board command 63. The configured destination IP must be local to Queen, and the drone's source IP must uniquely identify its stream. Avoid other receivers on that UDP port.
+
+Before each timestream, the test refines the VNA-derived resonances with a target sweep and writes a new target comb. At each power step it scales that comb relative to its unscaled amplitudes. Output filenames include the board and drone IDs. Verify attenuation, heater limits, and other operating conditions before running.
+
 #### Attenuation survey
 
 This prototype requires the 2025 attenuator interface and gen2 gateware. Keep detector conditions fixed and avoid concurrent commands to that drone. The survey assumes an ADC full-scale **sample code** of 32767 and defaults to `peak_limit=0.8`; the 16-bit snapshot container alone does not establish the true ADC full scale. Confirm the assumption for the installed gateware before interpreting headroom.
@@ -593,6 +599,7 @@ Results and partial results are saved under `tmp/atten_survey_<board>_<drone>_*/
 | 60 | sys\_info | Get combined board/drone info, including config files, software versions, log events, etc.  60 \[bid\[.drid\]\] |
 | 61 | sys\_info\_v | Similar to sys\_info, but less info is returned.  61 \[bid\[.drid\]\] |
 | 62 | board\_temps | Return board temperature readings. |
+| 63 | timestreamConfig | Return the selected drone's configured UDP addresses, port, and Gen2 sample rate. |
 | 65 | cleanBoardDroneDirs | Remove board/drone data directories. Use with care. |
 | 70 | timestreamOn | Turn the data timestream on or off.  70 \[bid\[.drid\]\] \-a ‘\[True/False\]’ |
 | 71 | userPacketInfo | Set user data in timestream packet metadata. |

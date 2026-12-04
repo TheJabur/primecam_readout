@@ -66,6 +66,7 @@ def _com():
         60:sys_info.sys_info,
         61:sys_info.sys_info_v,
         62:utils.board_temps,
+        63:sys_info.timestreamConfig,
         65:clean_io.cleanBoardDroneDirs,
         70:alcove_base.timestreamOn,
         71:alcove_base.userPacketInfo,

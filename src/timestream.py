@@ -7,6 +7,7 @@
 # ============================================================================ #
 
 import socket
+import time
 import numpy as np
 
 
@@ -40,19 +41,31 @@ class TimeStream:
 
 # ============================================================================ #
 # capturePackets
-    def capturePackets(self, N):
-        """
-        """
+    def capturePackets(self, N, source_ip=None):
+        """Capture N packets, optionally accepting only one source IP."""
 
         buffer_size = 9000
 
-        rcv = [self.sock.recvfrom(buffer_size) for _ in range(N)]
-        # rcv = []
-        # for _ in range(N):
-        #     print(f"packet {_}")
-        #     d = self.sock.recvfrom(buffer_size)
-        #     rcv.append(d)
-        #     print(d)
+        if source_ip is None:
+            rcv = [self.sock.recvfrom(buffer_size) for _ in range(N)]
+        else:
+            rcv = []
+            timeout = self.sock.gettimeout()
+            deadline = None if timeout is None else time.monotonic() + timeout
+            try:
+                while len(rcv) < N:
+                    if deadline is not None:
+                        remaining = deadline - time.monotonic()
+                        if remaining <= 0:
+                            raise socket.timeout("Timed out waiting for selected drone")
+                        self.sock.settimeout(remaining)
+                    data, addr = self.sock.recvfrom(buffer_size)
+                    if addr[0] == source_ip:
+                        rcv.append((data, addr))
+                        if timeout is not None:
+                            deadline = time.monotonic() + timeout
+            finally:
+                self.sock.settimeout(timeout)
 
         self.packets = np.array([bytearray(data) for data,_ in rcv])
         self.addresses = np.array([addr[0] for _,addr in rcv])
