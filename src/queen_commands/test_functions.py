@@ -494,7 +494,8 @@ def tls_array_test():
         return _sendCom(bid, drid, com_str, args_str)
     
     # test params
-    steps_temp = [50, 75, 100, 125, 150, 175, 200, 300, 400, 500] # mK
+    # steps_temp = [50, 75, 100, 125, 150, 175, 200, 300, 400, 500] # mK
+    steps_temp = [50, 75, 100, 125, 150, 175, 200, 300] # mK
     t_stabilize_max = 2*60*60 # max seconds trying to stabilize T before giving up
     steps_tone = [-10, -8, -5, -2, 0] # dB
     t_tod = 60 # s; tod length at each step
