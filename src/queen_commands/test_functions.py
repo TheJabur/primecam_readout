@@ -113,6 +113,8 @@ def _surveySetAtten(bid, drid, direction, value, timeout):
 
 
 def _surveyWrappedData(result, bid, drid, command):
+    if isinstance(result, str) and result.startswith('An exception of type '):
+        raise RuntimeError(f"{command} failed on drone {bid}.{drid}: {result}")
     if (not isinstance(result, dict) or result.get('wrapped') is not True
             or str(result.get('bid')) != str(bid) or str(result.get('drid')) != str(drid)
             or 'data' not in result):
@@ -371,6 +373,9 @@ def attenuationSurvey(bid=None, drid=None, drive_values=None, sense_values=None,
             report['target_comb'] = target
             report['hardware_state'] = 'target_comb'
             _surveySave(report_path, report)
+        if target.get('amplitude_reduction_db') is not None:
+            print(f"Target comb digital amplitude reduction: "
+                  f"{target['amplitude_reduction_db']:g} dB")
         _surveyGrid(bid, drid, drives, senses, full_scale, peak_limit, snapshots,
                     settle, timeout, directory, report_path, report, 'target')
         report['status'] = 'completed'

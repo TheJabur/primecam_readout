@@ -81,10 +81,12 @@ class FakeDrone:
                     else {'wrapped': True, 'bid': bid, 'drid': drid,
                           'data': {'resonator_frequencies_hz': [1.0, 2.0],
                                    'target_tone_count': 2, 'run_id': run_id,
-                                   'sweep_id': sweep_id}})
+                                   'sweep_id': sweep_id, 'amplitude_scale': 0.5,
+                                   'amplitude_reduction_db': 6.0206}})
         elif number == 87:
             data = {'wrapped': True, 'bid': bid, 'drid': drid,
-                    'data': {'run_id': args, 'target_tone_count': 2}}
+                    'data': {'run_id': args, 'target_tone_count': 2,
+                             'amplitude_scale': 0.5, 'amplitude_reduction_db': 6.0206}}
         else:
             raise AssertionError(number)
         return 1, [{'data': pickle.dumps(data)}]
@@ -122,6 +124,7 @@ class AttenuationSurveyTest(unittest.TestCase):
         self.assertEqual(report['adc_full_scale'], 32767)
         self.assertEqual(report['peak_limit'], 0.8)
         self.assertEqual(report['recommendations'][0]['sense_db'], 23)
+        self.assertEqual(report['target_comb']['amplitude_scale'], 0.5)
         self.assertEqual([x['within_peak_limit'] for x in report['measurements']],
                          [True, False])
         self.assertEqual(sum(call[0] == 86 for call in self.drone.calls), 1)
@@ -207,6 +210,7 @@ class AttenuationSurveyTest(unittest.TestCase):
         self.assertEqual(sum(call[0] == 85 for call in self.drone.calls), 1)
         self.assertEqual(report['hardware_state'], 'target_comb')
         self.assertEqual(report['target_comb']['target_tone_count'], 2)
+        self.assertEqual(report['target_comb']['amplitude_reduction_db'], 6.0206)
         self.assertEqual(len(report['broadband_measurements']), 6)
         self.assertEqual(len(report['measurements']), 6)
         self.assertEqual(len(report['recommendations']), 3)
@@ -412,10 +416,57 @@ class BootstrapBoardTest(unittest.TestCase):
         self.prepare_and_sweep()
         self.base.checkWaveformOverflow.return_value = True
         with mock.patch.dict(sys.modules, self.modules):
-            with self.assertRaisesRegex(RuntimeError, 'waveform overflow'):
+            with self.assertRaisesRegex(RuntimeError, '0, 3, 6 and 9 dB'):
                 self.module.surveyBuildTarget(self.run_id, self.sweep_id)
         self.assertEqual(self.analysis._findResonatorsVna.call_args.kwargs['stitch_bw'], 1000)
         self.base.setScaleFactorsFromConfig.assert_called_once()
+        self.assertEqual(self.tones_gen2._writeTargComb.call_count, 4)
+        self.assertFalse((Path(self.temp.name) / 'atten_survey' / self.run_id
+                          / 'target_comb.npz').exists())
+        self.assertIsNone(self.module._active)
+
+    def test_target_overflow_retry_saves_and_reactivates_reduced_amplitudes(self):
+        self.prepare_and_sweep()
+        self.base.checkWaveformOverflow.side_effect = [True, True, False, False]
+        with mock.patch.dict(sys.modules, self.modules):
+            target = self.module.surveyBuildTarget(self.run_id, self.sweep_id)['data']
+            written = self.tones_gen2._writeTargComb.call_args_list[:]
+            for attempt, call in enumerate(written):
+                np.testing.assert_allclose(call.args[2], np.ones(2) * 10 ** (-3 * attempt / 20))
+            self.assertEqual(target['amplitude_reduction_db'], 6)
+            self.assertAlmostEqual(target['amplitude_scale'], 10 ** (-6 / 20))
+            path = Path(self.temp.name) / 'atten_survey' / self.run_id / 'target_comb.npz'
+            with np.load(path) as saved:
+                np.testing.assert_allclose(saved['amplitudes'], written[-1].args[2])
+                self.assertAlmostEqual(float(saved['amplitude_scale']), target['amplitude_scale'])
+            self.module._active = None
+            activated = self.module.surveyActivateTarget(self.run_id)['data']
+        self.assertEqual(self.tones_gen2._writeTargComb.call_count, 4)
+        np.testing.assert_allclose(self.tones_gen2._writeTargComb.call_args.args[2],
+                                   written[-1].args[2])
+        self.assertAlmostEqual(activated['amplitude_reduction_db'], 6)
+
+    def test_reactivation_does_not_reduce_amplitudes_on_overflow(self):
+        self.prepare_and_sweep()
+        with mock.patch.dict(sys.modules, self.modules):
+            self.module.surveyBuildTarget(self.run_id, self.sweep_id)
+            self.base.checkWaveformOverflow.return_value = True
+            with self.assertRaisesRegex(RuntimeError, 'Restored target comb has waveform overflow'):
+                self.module.surveyActivateTarget(self.run_id)
+        self.assertEqual(self.tones_gen2._writeTargComb.call_count, 2)
+        self.assertIsNone(self.module._active)
+
+    def test_older_target_artifact_reports_unknown_amplitude_reduction(self):
+        self.prepare_and_sweep()
+        with mock.patch.dict(sys.modules, self.modules):
+            self.module.surveyBuildTarget(self.run_id, self.sweep_id)
+            path = Path(self.temp.name) / 'atten_survey' / self.run_id / 'target_comb.npz'
+            with np.load(path) as saved:
+                old = {key: saved[key] for key in saved.files if key != 'amplitude_scale'}
+            np.savez(path, **old)
+            result = self.module.surveyActivateTarget(self.run_id)['data']
+        self.assertIsNone(result['amplitude_scale'])
+        self.assertIsNone(result['amplitude_reduction_db'])
 
     def test_target_build_rejects_lost_or_duplicate_tones(self):
         for idx, frequencies in enumerate((np.array([100.0]), np.array([100.0, 100.0]))):
@@ -447,6 +498,9 @@ class BootstrapBoardTest(unittest.TestCase):
             self.module.surveyTargetSweep(self.run_id)
         self.assertEqual(target['data']['resonator_frequencies_hz'], [100., 200.])
         self.assertEqual(target['data']['sweep_id'], self.sweep_id)
+        self.assertEqual(target['data']['amplitude_reduction_db'], 0)
+        np.testing.assert_array_equal(self.tones_gen2._writeTargComb.call_args.args[2],
+                                      np.ones(2))
         self.assertEqual(self.sweeps._sweep.call_args.args[1], 700)
         np.testing.assert_array_equal(self.sweeps._sweep.call_args.args[2],
                                       np.array([100., 200.]) - 700e6)

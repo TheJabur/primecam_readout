@@ -49,9 +49,14 @@ def _save_new(path, **arrays):
 
 def _target(run_id):
     with np.load(_run_dir(run_id) / 'target_comb.npz', allow_pickle=False) as data:
+        amplitude_scale = (float(data['amplitude_scale'])
+                           if 'amplitude_scale' in data else None)
+        if amplitude_scale is not None and not 0 < amplitude_scale <= 1:
+            raise RuntimeError("Invalid saved target amplitude scale")
         return (float(data['center_hz']), data['frequencies_hz'].copy(),
                 data['amplitudes'].copy(), data['phases'].copy(),
-                data['actual_frequencies_hz'].copy(), data['scale_factors'].copy())
+                data['actual_frequencies_hz'].copy(), data['scale_factors'].copy(),
+                amplitude_scale)
 
 
 def _check_scales(scales):
@@ -66,8 +71,6 @@ def _write_target(center, freqs, amps, phis):
     if (actual.ndim != 1 or actual.size != freqs.size
             or not np.isfinite(actual).all() or np.unique(actual).size != actual.size):
         raise RuntimeError("Target comb lost or duplicated resonator tones")
-    if alcove_base.checkWaveformOverflow():
-        raise RuntimeError("Target comb has waveform overflow")
     return actual
 
 
@@ -150,43 +153,58 @@ def surveyBuildTarget(run_id, sweep_id):
     amps, phis = tones.genAmpsAndPhis(freqs - center)
     _active = None
     alcove_base.setScaleFactorsFromConfig()
-    actual = _write_target(center, freqs, amps, phis)
+    for attempt in range(4):
+        amplitude_scale = 10 ** (-3 * attempt / 20)
+        scaled_amps = np.asarray(amps) * amplitude_scale
+        actual = _write_target(center, freqs, scaled_amps, phis)
+        if not alcove_base.checkWaveformOverflow():
+            break
+        print(f"Target comb overflow at {3 * attempt} dB digital amplitude reduction.")
+    else:
+        raise RuntimeError("Target comb has waveform overflow after reductions "
+                           "of 0, 3, 6 and 9 dB; inspect hardware")
     _save_new(target_path, center_hz=center, frequencies_hz=freqs,
-              amplitudes=amps, phases=phis, actual_frequencies_hz=actual,
-              scale_factors=np.asarray(cfg_b.scale_factors[cfg_b.drid]))
+              amplitudes=scaled_amps, phases=phis, actual_frequencies_hz=actual,
+              scale_factors=np.asarray(cfg_b.scale_factors[cfg_b.drid]),
+              amplitude_scale=amplitude_scale)
     io.save(io.file.f_res_vna, freqs)
     io.save(io.file.f_res_targ, freqs)
-    io.save(io.file.a_res_targ, amps)
+    io.save(io.file.a_res_targ, scaled_amps)
     io.save(io.file.p_res_targ, phis)
     _active = (run_id, 'target')
     return io.returnWrapper(io.file.IQ_generic, {
         'run_id': run_id, 'sweep_id': sweep_id,
-        'resonator_frequencies_hz': freqs.tolist(), 'target_tone_count': int(actual.size)})
+        'resonator_frequencies_hz': freqs.tolist(), 'target_tone_count': int(actual.size),
+        'amplitude_scale': amplitude_scale, 'amplitude_reduction_db': 3 * attempt})
 
 
 def surveyActivateTarget(run_id):
     """Explicitly load a target comb created by a previous survey."""
     global _active
     _require_gen2()
-    center, freqs, amps, phis, expected, scales = _target(run_id)
+    center, freqs, amps, phis, expected, scales, amplitude_scale = _target(run_id)
     _check_scales(scales)
     _active = None
     alcove_base.setScaleFactorsFromConfig()
     alcove_base.setNCLO(center / 1e6)
     actual = _write_target(center, freqs, amps, phis)
+    if alcove_base.checkWaveformOverflow():
+        raise RuntimeError("Restored target comb has waveform overflow")
     if not np.array_equal(actual, expected):
         raise RuntimeError("Restored target comb differs from the saved comb")
     _active = (run_id, 'target')
     return io.returnWrapper(io.file.IQ_generic, {
         'run_id': run_id, 'f_center_mhz': center / 1e6,
-        'target_tone_count': int(actual.size)})
+        'target_tone_count': int(actual.size), 'amplitude_scale': amplitude_scale,
+        'amplitude_reduction_db': (None if amplitude_scale is None
+                                   else float(-20 * np.log10(amplitude_scale)))})
 
 
 def surveyTargetSweep(run_id):
     """Sweep the active target comb using its run-scoped frequencies and LO."""
     _require_gen2()
     _require_active(run_id, 'target')
-    center, _, _, _, actual, scales = _target(run_id)
+    center, _, _, _, actual, scales, _ = _target(run_id)
     _check_scales(scales)
     from alcove_commands import sweeps_gen2
     try:
