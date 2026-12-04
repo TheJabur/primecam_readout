@@ -359,6 +359,7 @@ def _getSnapData(chan, mux_sel, wrap=False, wait=0.02):
             prot=mmap.PROT_READ | mmap.PROT_WRITE, 
             offset=base_addr_wide
         )
+        wide_data = None
         try:
             # Read 16384 32-bit words directly into numpy
             wide_data = np.frombuffer(mem, dtype=np.uint32, count=16384)
@@ -396,6 +397,7 @@ def _getSnapData(chan, mux_sel, wrap=False, wait=0.02):
                 I[3::4] = (np.int32(wide_data[6::8])).astype("float")
                 Q[3::4] = (np.int32(wide_data[7::8])).astype("float") 
         finally:
+            del wide_data
             mem.close()
     finally:
         os.close(fd)

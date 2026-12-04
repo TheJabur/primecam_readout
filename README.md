@@ -532,8 +532,23 @@ queen.py also contains functionality not directly exposed by the current interfa
 | 8 | monitorMode | Continuously run and monitor drones for connectivity to Redis. If a drone drops, will attempt to SSH restart.  *8 \-q* |
 | 9 | pollFeeds | Poll board feeds and pass them to an optional handler. |
 | 14-18 | Test commands | Loopback/timestream monitoring and array tests. |
+| 19 | attenuationSurvey | Survey drive/sense settings on one drone and restore the original settings. |
 
 Use `python3 src/queen_cli.py --help` to see the live command list. Some registered queen commands are development/test functions and are not intended as routine observing commands.
+
+#### Attenuation survey
+
+This prototype requires the 2025 attenuator interface, an existing target comb and target frequency files on the selected drone. Keep the comb and detector conditions fixed, and avoid concurrent commands to that drone. Supply the verified ADC full-scale **sample code** and a maximum allowed peak fraction; the 16-bit snapshot container alone does not establish the ADC full scale. For example, replace `FULL_SCALE` and `PEAK_FRACTION` with verified numbers:
+
+```sh
+python3 src/queen_cli.py 19 1.4 -q -a 'drive_values=0:4:8 sense_values=20:23:26 adc_full_scale=FULL_SCALE peak_limit=PEAK_FRACTION'
+```
+
+Both attenuation lists are required, use `:` between values, and must be in the hardware's 0–31.75 dB range in 0.25 dB steps. The survey evaluates their Cartesian product, from higher attenuation to lower. Optional arguments are `snapshots` (default 5), `settle` (seconds, default 0.25), and `timeout` (seconds per board command, default 120). Allow enough timeout for a target sweep.
+
+For each point, the survey verifies attenuator readback, saves raw ADC snapshots, and records peak and complex RMS. If the measured peak is below the supplied fraction of full scale, it also records a target sweep; otherwise it skips that sweep. Each drive point's reported sense candidate has the largest measured RMS among its passing settings. This is **only an ADC headroom candidate**, not an optimized detector drive or proof of linearity: short snapshots can miss peaks, sweeps can change the ADC level, and the script does not measure frequency noise, responsivity, amplifier compression, or timestreams. Inspect the sweep data and perform those checks separately.
+
+Results and partial results are saved under `tmp/atten_survey_<board>_<drone>_*/` in the CLI's working directory. `report.json` lists the initial settings, measurements, files and restoration status; each `.npz` contains the corresponding ADC or sweep arrays. Target sweeps also save their usual board-side products. The script attempts and verifies restoration of both attenuators even on failure or interruption. If communication is lost, the process is killed, or restoration is reported as failed, manually check both settings; restoration cannot be guaranteed. A failed board sweep may also leave the fine LO offset changed and should be checked.
 
 ### Board commands {#board-commands}
 
