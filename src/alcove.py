@@ -16,6 +16,7 @@ import logging
 
 from alcove_commands import alcove_base, tones, sweeps, analysis
 from alcove_commands import board_utilities as utils
+from alcove_commands import atten_survey
 import clean_io
 
 from config import parentDir
@@ -72,6 +73,9 @@ def _com():
         80:alcove_base.setAtten2024,
         81:alcove_base.setAtten2025,
         82:alcove_base.getAtten,
+        83:atten_survey.surveyPrepareVna,
+        84:atten_survey.surveyVnaSweep,
+        85:atten_survey.surveyBuildTarget,
     }
 
 

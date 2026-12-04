@@ -124,16 +124,108 @@ def _surveySave(path, report):
         json.dump(report, handle, indent=2, allow_nan=False)
 
 
+def _surveySweep(bid, drid, command, timeout, directory, filename):
+    sweep = np.asarray(_surveyWrappedData(
+        _surveyCommand(bid, drid, command, timeout=timeout),
+        bid, drid, command))
+    if (sweep.ndim != 2 or sweep.shape[0] != 2 or sweep.shape[1] == 0
+            or not np.isfinite(sweep).all() or np.any(np.imag(sweep[0]) != 0)):
+        raise RuntimeError(f"{command}: invalid sweep data")
+    np.savez_compressed(directory / filename, frequency_hz=np.real(sweep[0]),
+                        s21=sweep[1])
+
+
+def _surveyGrid(bid, drid, drives, senses, full_scale, peak_limit, snapshots,
+                settle, timeout, directory, report_path, report, stage):
+    measurements = report['broadband_measurements' if stage == 'broadband' else 'measurements']
+    recommendations = report['broadband_recommendations' if stage == 'broadband'
+                             else 'recommendations']
+    for drive in drives:
+        _surveySetAtten(bid, drid, 'sense', senses[0], timeout)
+        _surveySetAtten(bid, drid, 'drive', drive, timeout)
+        drive_measurements = []
+        for sense in senses:
+            _surveySetAtten(bid, drid, 'sense', sense, timeout)
+            time.sleep(settle)
+            samples = []
+            for _ in range(snapshots):
+                data = _surveyWrappedData(
+                    _surveyCommand(bid, drid, 'getSnapData', '0', timeout),
+                    bid, drid, 'getSnapData')
+                if not isinstance(data, (tuple, list)) or len(data) != 2:
+                    raise RuntimeError("getSnapData: expected I and Q arrays")
+                i, q = (np.asarray(component, dtype=float) for component in data)
+                if (i.ndim != 1 or q.ndim != 1 or i.size == 0 or i.shape != q.shape
+                        or not np.isfinite(i).all() or not np.isfinite(q).all()):
+                    raise RuntimeError("getSnapData: invalid ADC samples")
+                samples.append((i, q))
+            try:
+                i = np.stack([sample[0] for sample in samples])
+                q = np.stack([sample[1] for sample in samples])
+            except ValueError as exc:
+                raise RuntimeError("ADC snapshot lengths differ") from exc
+            peak = float(max(np.max(np.abs(i)), np.max(np.abs(q))))
+            rms = float(np.sqrt(np.mean(i * i + q * q)))
+            stem = f'{stage}_drive_{drive:g}_sense_{sense:g}'
+            snapshot_file = f'{stem}_adc.npz'
+            np.savez_compressed(directory / snapshot_file, I=i, Q=q)
+            measurement = {
+                'drive_db': drive, 'sense_db': sense, 'adc_peak': peak,
+                'measured_utc': datetime.now(timezone.utc).isoformat(),
+                'adc_complex_rms': rms, 'peak_fraction': peak / full_scale,
+                'within_peak_limit': peak < peak_limit * full_scale,
+                'adc_file': snapshot_file, 'sweep_file': None,
+            }
+            measurements.append(measurement)
+            drive_measurements.append(measurement)
+            _surveySave(report_path, report)
+            print(f"{stage} drive={drive:g} sense={sense:g}: peak={peak:g}, RMS={rms:g}, "
+                  f"within limit={measurement['within_peak_limit']}")
+            if not measurement['within_peak_limit']:
+                print("Skipping sweep at this setting: measured ADC peak exceeds limit.")
+                continue
+            if stage == 'target':
+                sweep_file = f'{stem}_sweep.npz'
+                _surveySweep(bid, drid, 'targetSweep', timeout, directory, sweep_file)
+                measurement['sweep_file'] = sweep_file
+                _surveySave(report_path, report)
+
+        eligible = [m for m in drive_measurements
+                    if m['within_peak_limit'] and m['adc_complex_rms'] > 0
+                    and (stage == 'broadband' or m['sweep_file'] is not None)]
+        if not eligible:
+            print(f"No {stage} ADC headroom candidate at drive={drive:g} dB.")
+            if stage == 'broadband' and drive == report['bootstrap_drive_db']:
+                raise RuntimeError("No broadband headroom candidate at bootstrap drive")
+            continue
+        best = max(eligible, key=lambda m: m['adc_complex_rms'])
+        if stage == 'broadband':
+            _surveySetAtten(bid, drid, 'sense', best['sense_db'], timeout)
+            time.sleep(settle)
+            sweep_file = f'broadband_drive_{drive:g}_sense_{best["sense_db"]:g}_sweep.npz'
+            _surveySweep(bid, drid, 'surveyVnaSweep', timeout, directory, sweep_file)
+            best['sweep_file'] = sweep_file
+        recommendations.append({
+            'drive_db': drive, 'sense_db': best['sense_db'],
+            'adc_complex_rms': best['adc_complex_rms'],
+        })
+        _surveySave(report_path, report)
+        print(f"{stage} ADC headroom candidate at drive={drive:g}: "
+              f"sense={best['sense_db']:g} dB")
+
+
 # ============================================================================ #
 # attenuationSurvey
 def attenuationSurvey(bid=None, drid=None, drive_values=None, sense_values=None,
                       adc_full_scale=None, peak_limit=None, snapshots=5,
-                      settle=0.25, timeout=120):
+                      settle=0.25, timeout=120, mode='target',
+                      f_center_mhz=None, bootstrap_drive=None):
     """Survey attenuation settings and restore the original settings.
 
     Values are colon-separated dB lists. adc_full_scale is the verified positive
     ADC full-scale code and peak_limit is the allowed fraction of that code.
-    Target sweeps require an existing target comb and target frequency files.
+    Target mode requires a target comb. Bootstrap mode creates one using
+    the broadband sweep at bootstrap_drive and leaves the new comb and LO.
     """
     if bid is None or drid is None:
         raise ValueError("A single board and drone ID are required")
@@ -142,6 +234,18 @@ def attenuationSurvey(bid=None, drid=None, drive_values=None, sense_values=None,
         raise ValueError("Expected a positive board ID and drone ID 1-4")
     drives = _surveyValues(drive_values, 'drive_values')
     senses = _surveyValues(sense_values, 'sense_values')
+    if mode not in ('target', 'bootstrap'):
+        raise ValueError("mode must be target or bootstrap")
+    if mode == 'bootstrap':
+        if f_center_mhz is None or bootstrap_drive is None:
+            raise ValueError("bootstrap requires f_center_mhz and bootstrap_drive")
+        center = float(f_center_mhz)
+        if not np.isfinite(center) or center <= 0 or not center.is_integer():
+            raise ValueError("f_center_mhz must be a positive whole number of MHz")
+        chosen = _surveyValues(bootstrap_drive, 'bootstrap_drive')
+        if len(chosen) != 1 or chosen[0] not in drives:
+            raise ValueError("bootstrap_drive must be one of drive_values")
+        bootstrap_drive = chosen[0]
     if adc_full_scale is None or peak_limit is None:
         raise ValueError("adc_full_scale and peak_limit must be specified")
     full_scale, peak_limit = float(adc_full_scale), float(peak_limit)
@@ -167,81 +271,49 @@ def attenuationSurvey(bid=None, drid=None, drive_values=None, sense_values=None,
         'drive_values_db': drives, 'sense_values_db': senses,
         'adc_full_scale': full_scale, 'peak_limit': peak_limit,
         'snapshots_per_setting': snapshots, 'settle_seconds': settle,
-        'status': 'running', 'measurements': [], 'recommendations': [],
+        'mode': mode, 'status': 'running', 'measurements': [], 'recommendations': [],
     }
+    if mode == 'bootstrap':
+        report.update({
+            'f_center_mhz': center, 'bootstrap_drive_db': bootstrap_drive,
+            'broadband_measurements': [], 'broadband_recommendations': [],
+            'hardware_state': 'original',
+        })
     _surveySave(report_path, report)
     print(f"Attenuation survey results: {directory}")
     error = None
     try:
-        for drive in drives:
-            # Start each drive point with maximum surveyed sense attenuation.
+        if mode == 'bootstrap':
             _surveySetAtten(bid, drid, 'sense', senses[0], timeout)
-            _surveySetAtten(bid, drid, 'drive', drive, timeout)
-            for sense in senses:
-                _surveySetAtten(bid, drid, 'sense', sense, timeout)
-                time.sleep(settle)
-                samples = []
-                for _ in range(snapshots):
-                    data = _surveyWrappedData(
-                        _surveyCommand(bid, drid, 'getSnapData', '0', timeout),
-                        bid, drid, 'getSnapData')
-                    if not isinstance(data, (tuple, list)) or len(data) != 2:
-                        raise RuntimeError("getSnapData: expected I and Q arrays")
-                    i, q = (np.asarray(component, dtype=float) for component in data)
-                    if (i.ndim != 1 or q.ndim != 1 or i.size == 0 or i.shape != q.shape
-                            or not np.isfinite(i).all() or not np.isfinite(q).all()):
-                        raise RuntimeError("getSnapData: invalid ADC samples")
-                    samples.append((i, q))
-                try:
-                    i = np.stack([sample[0] for sample in samples])
-                    q = np.stack([sample[1] for sample in samples])
-                except ValueError as exc:
-                    raise RuntimeError("ADC snapshot lengths differ") from exc
-                peak = float(max(np.max(np.abs(i)), np.max(np.abs(q))))
-                rms = float(np.sqrt(np.mean(i * i + q * q)))
-                stem = f'drive_{drive:g}_sense_{sense:g}'
-                snapshot_file = f'{stem}_adc.npz'
-                np.savez_compressed(directory / snapshot_file, I=i, Q=q)
-                measurement = {
-                    'drive_db': drive, 'sense_db': sense, 'adc_peak': peak,
-                    'measured_utc': datetime.now(timezone.utc).isoformat(),
-                    'adc_complex_rms': rms, 'peak_fraction': peak / full_scale,
-                    'within_peak_limit': peak < peak_limit * full_scale,
-                    'adc_file': snapshot_file, 'sweep_file': None,
-                }
-                report['measurements'].append(measurement)
-                _surveySave(report_path, report)
-                print(f"drive={drive:g} sense={sense:g}: peak={peak:g}, RMS={rms:g}, "
-                      f"within limit={measurement['within_peak_limit']}")
-                if not measurement['within_peak_limit']:
-                    print("Skipping target sweep at this setting: measured ADC peak exceeds limit.")
-                    continue
-                sweep = np.asarray(_surveyWrappedData(
-                    _surveyCommand(bid, drid, 'targetSweep', timeout=timeout),
-                    bid, drid, 'targetSweep'))
-                if (sweep.ndim != 2 or sweep.shape[0] != 2 or sweep.shape[1] == 0
-                        or not np.isfinite(sweep).all()
-                        or np.any(np.imag(sweep[0]) != 0)):
-                    raise RuntimeError("targetSweep: invalid sweep data")
-                sweep_file = f'{stem}_sweep.npz'
-                np.savez_compressed(directory / sweep_file, frequency_hz=np.real(sweep[0]),
-                                    s21=sweep[1])
-                measurement['sweep_file'] = sweep_file
-                _surveySave(report_path, report)
-        for drive in drives:
-            eligible = [m for m in report['measurements']
-                        if m['drive_db'] == drive and m['within_peak_limit']
-                        and m['sweep_file'] is not None and m['adc_complex_rms'] > 0]
-            if eligible:
-                best = max(eligible, key=lambda m: m['adc_complex_rms'])
-                report['recommendations'].append({
-                    'drive_db': drive, 'sense_db': best['sense_db'],
-                    'adc_complex_rms': best['adc_complex_rms'],
-                })
-                print(f"ADC headroom candidate at drive={drive:g}: "
-                      f"sense={best['sense_db']:g} dB")
-            else:
-                print(f"No ADC headroom candidate at drive={drive:g} dB.")
+            _surveySetAtten(bid, drid, 'drive', drives[0], timeout)
+            report['hardware_state'] = 'broadband_prepare_started'
+            _surveySave(report_path, report)
+            prepared = _surveyWrappedData(
+                _surveyCommand(bid, drid, 'surveyPrepareVna', str(center), timeout),
+                bid, drid, 'surveyPrepareVna')
+            if not isinstance(prepared, dict) or prepared.get('tone_count') != 1024:
+                raise RuntimeError("surveyPrepareVna: invalid comb metadata")
+            report['broadband_comb'] = prepared
+            report['hardware_state'] = 'broadband_comb'
+            _surveySave(report_path, report)
+            # The selected sweep is last, so board-side resonance finding uses it.
+            vna_drives = [d for d in drives if d != bootstrap_drive] + [bootstrap_drive]
+            _surveyGrid(bid, drid, vna_drives, senses, full_scale, peak_limit,
+                        snapshots, settle, timeout, directory, report_path, report,
+                        'broadband')
+            report['hardware_state'] = 'target_build_started'
+            _surveySave(report_path, report)
+            target = _surveyWrappedData(
+                _surveyCommand(bid, drid, 'surveyBuildTarget', timeout=timeout),
+                bid, drid, 'surveyBuildTarget')
+            if (not isinstance(target, dict) or target.get('target_tone_count', 0) < 1
+                    or not target.get('resonator_frequencies_hz')):
+                raise RuntimeError("surveyBuildTarget: invalid target metadata")
+            report['target_comb'] = target
+            report['hardware_state'] = 'target_comb'
+            _surveySave(report_path, report)
+        _surveyGrid(bid, drid, drives, senses, full_scale, peak_limit, snapshots,
+                    settle, timeout, directory, report_path, report, 'target')
         report['status'] = 'completed'
     except BaseException as exc:
         error = exc
@@ -267,7 +339,7 @@ def attenuationSurvey(bid=None, drid=None, drive_values=None, sense_values=None,
                 print(f"ERROR: {message}")
             else:
                 raise RuntimeError(message)
-    print(f"Survey complete. Original settings restored; results: {report_path}")
+    print(f"Survey complete. Original attenuations restored; results: {report_path}")
     return str(report_path)
 
 
