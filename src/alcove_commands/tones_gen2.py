@@ -654,6 +654,35 @@ def _xPeak(freqs, amps, phis):
 
 
 # ============================================================================ #
+# _effectivePeakSamples
+def _effectivePeakSamples(freqs, k=2.5):
+    """Number of independent waveform samples in which a peak can occur.
+
+    For an evenly spaced comb this is ~N, but irregular tone sets (e.g.
+    resonator frequencies) have a long waveform period, so the count scales
+    with the spanned LUT bins instead. Underestimating it makes the
+    estimated safe amplitude too high for random phases to ever succeed.
+
+    freqs (array of floats): Frequencies of the tones. [Hz]
+    k (float): Oversampling multiplier.
+    """
+
+    from math import gcd
+    from functools import reduce
+
+    freqs = np.asarray(freqs, float)
+    N = len(freqs)
+    if N < 2:
+        return k * N
+
+    k_full = np.round(freqs * cfg_b.lut_len / cfg_b.fs).astype(np.int64)
+    g = abs(reduce(gcd, k_full.tolist())) or 1
+    n_indep = (k_full.max() - k_full.min()) // g + 1
+
+    return k * max(N, int(n_indep))
+
+
+# ============================================================================ #
 # _estimateMaxPhaseTrials
 def _estimateMaxPhaseTrials(freqs, amps, confidence=0.99, k=2.5, absolute_max_trials=10):
     """Estimates the number of trials needed to find a phase set keeping 
@@ -687,7 +716,7 @@ def _estimateMaxPhaseTrials(freqs, amps, confidence=0.99, k=2.5, absolute_max_tr
     p_sample = 1.0 - np.exp(-0.5 * gamma_sq)
     
     # Probability that all M = k*N samples stay below threshold in 1 draw
-    M = k * N
+    M = _effectivePeakSamples(freqs, k)
     p_draw = p_sample ** M
 
     if p_draw < 1e-12:
@@ -769,7 +798,7 @@ def _estimate_safe_amplitude(freqs, target_trials=5, confidence=0.99, k=2.5):
     p_draw = 1.0 - (1.0 - confidence) ** (1.0 / target_trials)
 
     # Number of independent peak samples per time waveform
-    M = k * N
+    M = _effectivePeakSamples(freqs, k)
 
     # Solve Rayleigh extreme value tail for target peak-to-RMS ratio gamma
     # p_draw = (1 - exp(-0.5 * gamma^2))^M
