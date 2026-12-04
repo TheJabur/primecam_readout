@@ -472,7 +472,7 @@ def _executeCombHwWrite(chan, sig):
 
 # ============================================================================ #
 # _writeComb
-def _writeComb(chan, freqs, amps, phis):
+def _writeComb(chan, freqs, amps, phis, f_center=None):
     '''Generation and hardware-loading of a multi-tone frequency comb.
 
     chan (int): The target hardware channel index.
@@ -503,7 +503,8 @@ def _writeComb(chan, freqs, amps, phis):
     _executeCombHwWrite(chan, sig_unit)
 
     # Persistence
-    f_center   = io.load(io.file.f_center_vna) # 
+    if f_center is None:
+        f_center = io.load(io.file.f_center_vna)
     freqs_rf_actual = sig['freqs'] + f_center
 
     io.save(io.file.f_rf_tones_comb, freqs_rf_actual)
@@ -595,7 +596,7 @@ def _writeTargComb(f_center, freqs_rf, amps=None, phis=None, cal_tones=False):
         else:
             phis = genPhis(freqs_bb, amps)
 
-    freqs_bb_actual = _writeComb(chan, freqs_bb, amps, phis)
+    freqs_bb_actual = _writeComb(chan, freqs_bb, amps, phis, f_center=f_center)
     freqs_rf_actual = freqs_bb_actual + f_center 
 
     return freqs_rf_actual, amps, phis
@@ -884,7 +885,7 @@ def writeTestTone():
 
 # ============================================================================ #
 # writeNewVnaComb
-def writeNewVnaComb(freqs_bb):
+def writeNewVnaComb(freqs_bb, f_center=None):
     """Create and write the vna sweep tone comb.
     """
     
@@ -892,7 +893,7 @@ def writeNewVnaComb(freqs_bb):
 
     amps, phis = genAmpsAndPhis(freqs_bb)
 
-    freqs_bb_actual = _writeComb(chan, freqs_bb, amps, phis)
+    freqs_bb_actual = _writeComb(chan, freqs_bb, amps, phis, f_center=f_center)
 
     io.save(io.file.freqs_vna, freqs_bb_actual)
     io.save(io.file.amps_vna, amps)

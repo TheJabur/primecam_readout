@@ -538,23 +538,27 @@ Use `python3 src/queen_cli.py --help` to see the live command list. Some registe
 
 #### Attenuation survey
 
-This prototype requires the 2025 attenuator interface. Its default `mode=target` requires an existing target comb and target frequency files on the selected drone. Keep detector conditions fixed and avoid concurrent commands to that drone. Supply the verified ADC full-scale **sample code** and a maximum allowed peak fraction; the 16-bit snapshot container alone does not establish the ADC full scale. For example, replace `FULL_SCALE` and `PEAK_FRACTION` with verified numbers:
-
-```sh
-python3 src/queen_cli.py 19 1.4 -q -a 'drive_values=0:4:8 sense_values=20:23:26 adc_full_scale=FULL_SCALE peak_limit=PEAK_FRACTION'
-```
+This prototype requires the 2025 attenuator interface and gen2 gateware. Keep detector conditions fixed and avoid concurrent commands to that drone. The survey assumes an ADC full-scale **sample code** of 32767 and defaults to `peak_limit=0.8`; the 16-bit snapshot container alone does not establish the true ADC full scale. Confirm the assumption for the installed gateware before interpreting headroom.
 
 To start without a target comb, use `mode=bootstrap` with an operator-selected `bootstrap_drive` from `drive_values` and a suitable `f_center_mhz`:
 
 ```sh
-python3 src/queen_cli.py 19 1.4 -q -a 'mode=bootstrap f_center_mhz=700 bootstrap_drive=0 drive_values=0:4:8 sense_values=20:23:26 adc_full_scale=FULL_SCALE peak_limit=PEAK_FRACTION'
+python3 src/queen_cli.py 19 1.4 -q -a 'mode=bootstrap f_center_mhz=700 bootstrap_drive=0 drive_values=0:4:8 sense_values=20:23:26'
 ```
 
-The 700 MHz center is an example, not a recommended value; choose a center that covers the intended RF band. Bootstrap mode currently requires **gen2 gateware** on the drone and the updated board and Queen software. It writes one 1024-tone broadband comb, checks ADC headroom at every requested setting, and takes one broadband VNA sweep per drive at its passing sense candidate. The selected drive is swept last, and its VNA sweep supplies the provisional resonance list and target comb. The survey then remeasures headroom and takes target sweeps with that comb. If no headroom candidate or no resonators are found at the selected drive, the test fails rather than silently selecting a different drive. VNA sweeps are large and can require a suitable Redis return-data limit and command timeout.
+The 700 MHz center is an example, not a recommended value; choose a center that covers the intended RF band. Bootstrap mode requires the updated board and Queen software. It writes one 1024-tone broadband comb, checks ADC headroom at every requested setting, and takes one broadband VNA sweep per drive at its passing sense candidate. The selected drive's exact sweep supplies the provisional resonance list and target comb. The survey then remeasures headroom and takes target sweeps with that comb. If no headroom candidate or no resonators are found at the selected drive, the test fails rather than silently selecting a different drive. VNA sweeps are large and can require a suitable Redis return-data limit and command timeout.
 
-**Bootstrap changes the drone's LO, comb, scale factors and board-side sweep/comb files.** It leaves the newly generated target comb and survey LO in place on success; it does not restore an earlier comb or LO. On failure it may leave a broadband or partially written target comb and changed scale factors. Inspect `hardware_state` in the report and the hardware before resuming other operations.
+To repeat a survey with a target comb produced by a successful bootstrap, use `mode=target target_run_id=...`, replacing `...` with the `survey_run_id` from that bootstrap's `report.json`. For example:
 
-Both attenuation lists are required, use `:` between values, and must be in the hardware's 0–31.75 dB range in 0.25 dB steps. The survey evaluates their Cartesian product, from higher attenuation to lower. Optional arguments are `snapshots` (default 5), `settle` (seconds, default 0.25), and `timeout` (seconds per board command, default 120). Allow enough timeout for a target sweep.
+```sh
+python3 src/queen_cli.py 19 1.4 -q -a 'mode=target target_run_id=REPLACE_WITH_SURVEY_RUN_ID drive_values=0:4:8 sense_values=20:23:26'
+```
+
+Target mode explicitly reloads that run's saved comb and LO on the same drone; it no longer uses timestamp-selected files. Runs created before run IDs were introduced cannot be selected this way. The saved run files must still exist on the drone, and configured scale factors must match. Both modes use UUIDs to identify their comb and broadband sweeps; timestamps in reports are labels, not selectors. Board-side run data is stored under the drone's `atten_survey/<survey_run_id>/` directory and must be retained for later target-mode surveys. Other commands still use the existing timestamp-based file selection; this change does not fix those commands.
+
+**Both modes change the drone's LO, comb, scale factors and board-side sweep/comb files.** They leave the survey target comb and LO in place on success; they do not restore an earlier comb or LO. On failure they may leave a broadband or partially written target comb and changed scale factors. Inspect `hardware_state` in the report and the hardware before resuming other operations. Run IDs do not detect unrelated commands changing the hardware during a survey.
+
+Both attenuation lists are required, use `:` between values, and must be in the hardware's 0–31.75 dB range in 0.25 dB steps. The survey evaluates their Cartesian product, from higher attenuation to lower. Optional arguments are `peak_limit` (default 0.8), `snapshots` (default 5), `settle` (seconds, default 0.25), and `timeout` (seconds per board command, default 120). Existing commands specifying `adc_full_scale=32767` remain accepted; other values are rejected. Allow enough timeout for a target sweep.
 
 For each point, the survey verifies attenuator readback, saves raw ADC snapshots, and records peak and complex RMS. If the measured peak is below the supplied fraction of full scale, it also records a target sweep; otherwise it skips that sweep. Each drive point's reported sense candidate has the largest measured RMS among its passing settings. This is **only an ADC headroom candidate**, not an optimized detector drive or proof of linearity: short snapshots can miss peaks, sweeps can change the ADC level, and the script does not measure frequency noise, responsivity, amplifier compression, or timestreams. Inspect the sweep data and perform those checks separately.
 
@@ -593,7 +597,7 @@ Results and partial results are saved under `tmp/atten_survey_<board>_<drone>_*/
 | 80 | setAtten2024 | Set attenuation using `direction` and `atten` with the 2024 hardware interface. |
 | 81 | setAtten2025 | Set attenuation using `direction` and `atten` with the 2025 hardware interface. |
 | 82 | getAtten | Read attenuation for the requested `direction`. |
-| 83-85 | Attenuation survey primitives | Prepare a broadband comb, sweep it, and build a target comb for Queen command 19. |
+| 83-87 | Attenuation survey primitives | Prepare, sweep, build and activate run-scoped combs for Queen command 19. |
 
 The board registry is defined in `src/alcove.py`; the implementation of several operations is selected by the installed gateware generation. For the authoritative command list on a given checkout, use the CLI `--help` output. The VNA resonator finder is called internally by command 41 and is not a separately registered command.
 

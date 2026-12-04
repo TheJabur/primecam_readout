@@ -76,6 +76,8 @@ def _com():
         83:atten_survey.surveyPrepareVna,
         84:atten_survey.surveyVnaSweep,
         85:atten_survey.surveyBuildTarget,
+        86:atten_survey.surveyTargetSweep,
+        87:atten_survey.surveyActivateTarget,
     }
 
 

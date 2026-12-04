@@ -14,6 +14,7 @@ import traceback
 from collections import deque
 from datetime import datetime, timezone
 from pathlib import Path
+from uuid import UUID, uuid4
 
 import queen
 import alcove
@@ -124,10 +125,23 @@ def _surveySave(path, report):
         json.dump(report, handle, indent=2, allow_nan=False)
 
 
-def _surveySweep(bid, drid, command, timeout, directory, filename):
-    sweep = np.asarray(_surveyWrappedData(
-        _surveyCommand(bid, drid, command, timeout=timeout),
-        bid, drid, command))
+def _surveyId(value):
+    try:
+        parsed = UUID(str(value))
+    except ValueError as exc:
+        raise ValueError("Invalid target_run_id") from exc
+    if parsed.hex != value:
+        raise ValueError("target_run_id must be a lowercase UUID hex string")
+    return value
+
+
+def _surveySweep(bid, drid, command, timeout, directory, filename, run_id, sweep_id=None):
+    args = run_id if sweep_id is None else f'{run_id} {sweep_id}'
+    result = _surveyCommand(bid, drid, command, args, timeout)
+    if (not isinstance(result, dict) or result.get('survey_run_id') != run_id
+            or (sweep_id is not None and result.get('survey_sweep_id') != sweep_id)):
+        raise RuntimeError(f"{command}: wrong survey or sweep identifier")
+    sweep = np.asarray(_surveyWrappedData(result, bid, drid, command))
     if (sweep.ndim != 2 or sweep.shape[0] != 2 or sweep.shape[1] == 0
             or not np.isfinite(sweep).all() or np.any(np.imag(sweep[0]) != 0)):
         raise RuntimeError(f"{command}: invalid sweep data")
@@ -186,7 +200,8 @@ def _surveyGrid(bid, drid, drives, senses, full_scale, peak_limit, snapshots,
                 continue
             if stage == 'target':
                 sweep_file = f'{stem}_sweep.npz'
-                _surveySweep(bid, drid, 'targetSweep', timeout, directory, sweep_file)
+                _surveySweep(bid, drid, 'surveyTargetSweep', timeout, directory,
+                             sweep_file, report['survey_run_id'])
                 measurement['sweep_file'] = sweep_file
                 _surveySave(report_path, report)
 
@@ -203,8 +218,13 @@ def _surveyGrid(bid, drid, drives, senses, full_scale, peak_limit, snapshots,
             _surveySetAtten(bid, drid, 'sense', best['sense_db'], timeout)
             time.sleep(settle)
             sweep_file = f'broadband_drive_{drive:g}_sense_{best["sense_db"]:g}_sweep.npz'
-            _surveySweep(bid, drid, 'surveyVnaSweep', timeout, directory, sweep_file)
+            sweep_id = uuid4().hex
+            _surveySweep(bid, drid, 'surveyVnaSweep', timeout, directory, sweep_file,
+                         report['survey_run_id'], sweep_id)
             best['sweep_file'] = sweep_file
+            best['survey_sweep_id'] = sweep_id
+            if drive == report['bootstrap_drive_db']:
+                report['bootstrap_sweep_id'] = sweep_id
         recommendations.append({
             'drive_db': drive, 'sense_db': best['sense_db'],
             'adc_complex_rms': best['adc_complex_rms'],
@@ -217,15 +237,15 @@ def _surveyGrid(bid, drid, drives, senses, full_scale, peak_limit, snapshots,
 # ============================================================================ #
 # attenuationSurvey
 def attenuationSurvey(bid=None, drid=None, drive_values=None, sense_values=None,
-                      adc_full_scale=None, peak_limit=None, snapshots=5,
+                      adc_full_scale=None, peak_limit=0.8, snapshots=5,
                       settle=0.25, timeout=120, mode='target',
-                      f_center_mhz=None, bootstrap_drive=None):
+                      f_center_mhz=None, bootstrap_drive=None, target_run_id=None):
     """Survey attenuation settings and restore the original settings.
 
-    Values are colon-separated dB lists. adc_full_scale is the verified positive
-    ADC full-scale code and peak_limit is the allowed fraction of that code.
-    Target mode requires a target comb. Bootstrap mode creates one using
-    the broadband sweep at bootstrap_drive and leaves the new comb and LO.
+    Values are colon-separated dB lists. The assumed ADC full-scale code is
+    32767; peak_limit is the allowed fraction of that code.
+    Target mode reloads the comb from an explicit previous target_run_id.
+    Bootstrap mode creates one using the broadband sweep at bootstrap_drive.
     """
     if bid is None or drid is None:
         raise ValueError("A single board and drone ID are required")
@@ -237,6 +257,8 @@ def attenuationSurvey(bid=None, drid=None, drive_values=None, sense_values=None,
     if mode not in ('target', 'bootstrap'):
         raise ValueError("mode must be target or bootstrap")
     if mode == 'bootstrap':
+        if target_run_id is not None:
+            raise ValueError("target_run_id is only valid in target mode")
         if f_center_mhz is None or bootstrap_drive is None:
             raise ValueError("bootstrap requires f_center_mhz and bootstrap_drive")
         center = float(f_center_mhz)
@@ -246,12 +268,16 @@ def attenuationSurvey(bid=None, drid=None, drive_values=None, sense_values=None,
         if len(chosen) != 1 or chosen[0] not in drives:
             raise ValueError("bootstrap_drive must be one of drive_values")
         bootstrap_drive = chosen[0]
-    if adc_full_scale is None or peak_limit is None:
-        raise ValueError("adc_full_scale and peak_limit must be specified")
-    full_scale, peak_limit = float(adc_full_scale), float(peak_limit)
+        run_id = uuid4().hex
+    else:
+        if target_run_id is None:
+            raise ValueError("target mode requires an explicit target_run_id")
+        run_id = _surveyId(target_run_id)
+    full_scale = 32767.0
+    if adc_full_scale is not None and float(adc_full_scale) != full_scale:
+        raise ValueError("adc_full_scale is fixed at 32767")
+    peak_limit = float(peak_limit)
     snapshots, settle, timeout = int(snapshots), float(settle), float(timeout)
-    if not np.isfinite(full_scale) or full_scale <= 0:
-        raise ValueError("adc_full_scale must be a positive finite ADC code")
     if not np.isfinite(peak_limit) or not 0 < peak_limit < 1:
         raise ValueError("peak_limit must be strictly between 0 and 1")
     if (snapshots < 1 or not np.isfinite(settle) or settle < 0
@@ -271,7 +297,8 @@ def attenuationSurvey(bid=None, drid=None, drive_values=None, sense_values=None,
         'drive_values_db': drives, 'sense_values_db': senses,
         'adc_full_scale': full_scale, 'peak_limit': peak_limit,
         'snapshots_per_setting': snapshots, 'settle_seconds': settle,
-        'mode': mode, 'status': 'running', 'measurements': [], 'recommendations': [],
+        'mode': mode, 'survey_run_id': run_id, 'status': 'running',
+        'measurements': [], 'recommendations': [],
     }
     if mode == 'bootstrap':
         report.update({
@@ -289,26 +316,58 @@ def attenuationSurvey(bid=None, drid=None, drive_values=None, sense_values=None,
             report['hardware_state'] = 'broadband_prepare_started'
             _surveySave(report_path, report)
             prepared = _surveyWrappedData(
-                _surveyCommand(bid, drid, 'surveyPrepareVna', str(center), timeout),
+                _surveyCommand(bid, drid, 'surveyPrepareVna', f'{center} {run_id}', timeout),
                 bid, drid, 'surveyPrepareVna')
-            if not isinstance(prepared, dict) or prepared.get('tone_count') != 1024:
+            if (not isinstance(prepared, dict) or prepared.get('tone_count') != 1024
+                    or prepared.get('run_id') != run_id
+                    or prepared.get('f_center_mhz') != center):
                 raise RuntimeError("surveyPrepareVna: invalid comb metadata")
             report['broadband_comb'] = prepared
             report['hardware_state'] = 'broadband_comb'
             _surveySave(report_path, report)
-            # The selected sweep is last, so board-side resonance finding uses it.
             vna_drives = [d for d in drives if d != bootstrap_drive] + [bootstrap_drive]
             _surveyGrid(bid, drid, vna_drives, senses, full_scale, peak_limit,
                         snapshots, settle, timeout, directory, report_path, report,
                         'broadband')
             report['hardware_state'] = 'target_build_started'
             _surveySave(report_path, report)
+            sweep_id = report['bootstrap_sweep_id']
             target = _surveyWrappedData(
-                _surveyCommand(bid, drid, 'surveyBuildTarget', timeout=timeout),
+                _surveyCommand(bid, drid, 'surveyBuildTarget', f'{run_id} {sweep_id}', timeout),
                 bid, drid, 'surveyBuildTarget')
             if (not isinstance(target, dict) or target.get('target_tone_count', 0) < 1
-                    or not target.get('resonator_frequencies_hz')):
+                    or not target.get('resonator_frequencies_hz')
+                    or target.get('run_id') != run_id or target.get('sweep_id') != sweep_id):
                 raise RuntimeError("surveyBuildTarget: invalid target metadata")
+            selected = next(m for m in report['broadband_measurements']
+                            if m.get('survey_sweep_id') == sweep_id)
+            with np.load(directory / selected['sweep_file'], allow_pickle=False) as data:
+                frequency = data['frequency_hz']
+            resonances = np.asarray(target['resonator_frequencies_hz'], dtype=float)
+            if (frequency.ndim != 1 or np.any(np.diff(frequency) <= 0)
+                    or resonances.ndim != 1
+                    or resonances.size != target['target_tone_count']
+                    or np.unique(resonances).size != resonances.size
+                    or not np.isfinite(resonances).all()):
+                raise RuntimeError("Selected sweep or resonance frequencies are invalid")
+            indices = np.searchsorted(frequency, resonances)
+            if (np.any(indices >= frequency.size)
+                    or not np.array_equal(frequency[indices], resonances)):
+                raise RuntimeError("Target frequencies are not from the selected VNA sweep")
+            report['target_comb'] = target
+            report['hardware_state'] = 'target_comb'
+            _surveySave(report_path, report)
+        else:
+            _surveySetAtten(bid, drid, 'sense', senses[0], timeout)
+            _surveySetAtten(bid, drid, 'drive', drives[0], timeout)
+            report['hardware_state'] = 'target_activation_started'
+            _surveySave(report_path, report)
+            target = _surveyWrappedData(
+                _surveyCommand(bid, drid, 'surveyActivateTarget', run_id, timeout),
+                bid, drid, 'surveyActivateTarget')
+            if (not isinstance(target, dict) or target.get('run_id') != run_id
+                    or target.get('target_tone_count', 0) < 1):
+                raise RuntimeError("surveyActivateTarget: invalid target metadata")
             report['target_comb'] = target
             report['hardware_state'] = 'target_comb'
             _surveySave(report_path, report)
