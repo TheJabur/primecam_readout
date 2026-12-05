@@ -413,6 +413,12 @@ On an RFSoC board, clone the control-computer repository over SSH. Replace the u
 cd \~  
 git clone user@192.168.2.80:\~/primecam\_readout
 
+#### Updating installed boards
+
+After updating the control computer repository, run `python3 scripts/update_boards.py` on the control computer. The script reads `master_drone_list_file` and the board SSH credentials from the queen config, and updates every unique board IP in the list, including entries with `to_run: false`. Each board must already have a clone and an upstream configured; with the installation above, that upstream is the control computer. The control computer must trust the boards' SSH host keys, and each board must be able to access its upstream non-interactively (for SSH, configure a trusted host key and key-based authentication).
+
+Updates use `git pull --ff-only`: only committed changes are transferred, and divergent history or conflicting local changes cause a failure rather than a reset. Board-local configuration is not copied. Use `--source user@host:/path/to/repo` to pull the board's current branch from another repository accessible **from the boards**, `--board-path /path/to/primecam_readout` if their clone is elsewhere, or `--timeout SECONDS` to adjust the per-connection and update timeout. The command reports each board and exits nonzero if any update fails. It does not restart services.
+
 #### Board configuration file {#board-configuration-file}
 
 `primecam_readout` needs a local board configuration file after a fresh clone. Copy the example and configure the board ID, gateware image, Redis connection, PTP interface, timestream addresses, and any board-specific hardware settings:
